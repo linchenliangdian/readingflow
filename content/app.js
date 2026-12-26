@@ -8,7 +8,7 @@
   let syncMode = "manual", syncCanRun = false, syncing = null, modeSaving = null;
   let boldSelection = null, framingVisible = false;
   const editorModels = new WeakMap();
-  let manualHeight = null, lastManualMode = null, heightDrag = null;
+  let manualHeight = null, lastManualMode = null, lastMinimum = 0, heightDrag = null;
   let sizing = { requestedHeight: 54, allocatedHeight: 0, intrinsicHeaderHeight: 54, naturalDiagramHeight: 0, diagramViewportHeight: 0 };
   const expired = new Set();
   const $ = id => document.getElementById(id);
@@ -111,10 +111,12 @@
     const manual = manualHeight !== null && !$("pyramid-area").hidden;
     const height = manual ? Math.ceil(intrinsic.intrinsicHeaderHeight + manualHeight) : Math.min(500, Math.max(54, Math.ceil(intrinsic.intrinsicHeaderHeight + Math.min(intrinsic.naturalDiagramHeight, 380))));
     sizing = Object.assign({}, sizing, intrinsic, { requestedHeight: height, manualHeight });
-    if (!bridge || !bridge.resizeTools || height === lastHeight && manual === lastManualMode) { fitViewport(); return; }
-    lastHeight = height; lastManualMode = manual;
+    // Wrapped controls can grow even when the total request is capped at 500.
+    const minimum = !manual && intrinsic.naturalDiagramHeight ? Math.ceil(intrinsic.intrinsicHeaderHeight + 104) : 0;
+    if (!bridge || !bridge.resizeTools || height === lastHeight && manual === lastManualMode && minimum === lastMinimum) { fitViewport(); return; }
+    lastHeight = height; lastManualMode = manual; lastMinimum = minimum;
     try {
-      const result = bridge.resizeTools(height, { manual });
+      const result = bridge.resizeTools(height, { manual, minimum });
       if (result && result.then) result.then(accepted => fitViewport(accepted)).catch(() => {});
       else fitViewport(result);
     } catch (_) { fitViewport(); }

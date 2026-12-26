@@ -27,7 +27,7 @@ class ResourceVersionBuildTests(unittest.TestCase):
             "manifest_version": 2, "name": "Synthetic build fixture", "version": self.version,
             "icons": {size: "content/icons/pyramid.svg" for size in ("32", "48", "96")},
             "applications": {"zotero": {"id": "reading-flow@local", "strict_min_version": "9.0",
-                "strict_max_version": "10.0.*", "update_url": "https://github.com/example/fixture/releases/latest/download/updates.json"}},
+                "strict_max_version": "11.*", "update_url": "https://github.com/example/fixture/releases/latest/download/updates.json"}},
         }
         for name in builder.FILES:
             destination = self.root / name

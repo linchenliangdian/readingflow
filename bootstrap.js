@@ -1,4 +1,4 @@
-/* Zotero 9 bootstrap lifecycle. Reading content is saved only through the app bridge. */
+/* Zotero bootstrap lifecycle. Reading content is saved only through the app bridge. */
 var readingFlowChromeHandle = null;
 var readingFlowBootstrapGlobal = this;
 
@@ -63,4 +63,10 @@ function onMainWindowLoad({ window }) {
 }
 function onMainWindowUnload({ window }) {
   if (typeof ReadingFlowIntegration !== "undefined") ReadingFlowIntegration.detachWindow(window).catch(e => Zotero.logError(e));
+}
+function onLibraryViewLoad({ window, libraryView }) {
+  if (typeof ReadingFlowIntegration !== "undefined") ReadingFlowIntegration.attachLibraryView(window, libraryView);
+}
+function onLibraryViewUnload({ window, libraryView }) {
+  if (typeof ReadingFlowIntegration !== "undefined") ReadingFlowIntegration.detachLibraryView(window, libraryView).catch(e => Zotero.logError(e));
 }

@@ -9,7 +9,7 @@ import runpy
 ROOT = Path(__file__).resolve().parents[1]
 
 
-def setup(old_xpi, intermediate_xpi, new_xpi, test_name="zotero-test-v218", port=9223):
+def setup(old_xpi, intermediate_xpi, new_xpi, test_name="zotero-test-v218", port=9223, *, single=False):
     if not test_name.startswith("zotero-test-") or not all(char.isascii() and (char.isalnum() or char == "-") for char in test_name):
         raise ValueError("Test name must be a plain zotero-test-* directory name")
     test_root = ROOT / "tmp" / test_name
@@ -26,7 +26,10 @@ def setup(old_xpi, intermediate_xpi, new_xpi, test_name="zotero-test-v218", port
         if manifest.get("applications", {}).get("zotero", {}).get("id") != "reading-flow@local":
             raise ValueError("Only Reading flow test packages are allowed")
         stages.append({"path": str(package), "version": manifest["version"], "sha256": hashlib.sha256(package.read_bytes()).hexdigest()})
-    if len(stages) < 2 or len({stage["version"] for stage in stages}) != len(stages):
+    if single:
+        if len(stages) != 1 or not new_xpi:
+            raise ValueError("A current-version test needs exactly one new package")
+    elif len(stages) < 2 or len({stage["version"] for stage in stages}) != len(stages):
         raise ValueError("Provide at least two different Reading flow versions")
     for folder in (profile / "extensions", data):
         folder.mkdir(parents=True, exist_ok=True)

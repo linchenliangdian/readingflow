@@ -5,7 +5,9 @@ const resultPath = __RESULT_PATH__, stages = __PACKAGE_STAGES__;
 const delay = ms => new Promise(resolve => setTimeout(resolve, ms));
 
 async function runSmokeTest() {
-  const result = { status: 'running', scenario: 'manual-sync-hot-upgrade', transport: 'stubbed-native-Runner.sync-account-free', checks: [], startedAt: new Date().toISOString() };
+  const current = stages.length === 1;
+  const result = { status: 'running', scenario: current ? 'manual-sync-current' : 'manual-sync-hot-upgrade',
+    transport: 'stubbed-native-Runner.sync-account-free', checks: [], startedAt: new Date().toISOString() };
   let safeToQuit = false, originalSync = null, releaseNetwork = null;
   function check(name, condition, detail = null) {
     result.checks.push({ name, passed: !!condition, detail });
@@ -46,6 +48,12 @@ async function runSmokeTest() {
     check(stage.version + ' active in the same native process', addon.isActive && addon.version === stage.version && Services.appinfo.processID === result.processID);
     return { addon, api };
   }
+  async function restart({ addon, api }) {
+    await lifecycle(() => addon.disable(), ['onDisabled']);
+    await lifecycle(() => addon.enable(), ['onEnabling']);
+    const next = await waitFor(() => Zotero.ReadingFlow && Zotero.ReadingFlow !== api && Zotero.ReadingFlow, 're-enabled API');
+    return { addon, api: next };
+  }
   async function open(api, item, host) {
     const handle = await api.openItem(item.id, host);
     await waitFor(() => handle.editor.getCurrentInstance(), 'native editor');
@@ -82,7 +90,7 @@ async function runSmokeTest() {
   try {
     await Zotero.initializationPromise;
     check('verified disposable profile and data', PathUtils.normalize(Zotero.Profile.dir) === PathUtils.normalize(expectedProfile) && PathUtils.normalize(Zotero.DataDirectory.dir) === PathUtils.normalize(expectedData));
-    safeToQuit = true; result.processID = Services.appinfo.processID;
+    safeToQuit = true; result.processID = Services.appinfo.processID; result.zoteroVersion = Zotero.version;
     const host = await waitFor(() => Zotero.getMainWindow(), 'main window');
     await waitFor(() => host.ZoteroPane?.itemsView && host.ZoteroPane.collectionsView?.itemTreeView, 'bound trees');
     await host.ZoteroPane.itemsView.waitForLoad();
@@ -91,18 +99,30 @@ async function runSmokeTest() {
       const owner = new Zotero.Item('journalArticle'); owner.libraryID = Zotero.Libraries.userLibraryID;
       owner.setField('title', 'Synthetic manual sync owner ' + index); await owner.saveTx();
       const handle = await open(old.api, owner, host), state = handle.getState();
-      state.pyramid.text = 'Released 2.2.4 reasoning ' + index;
+      state.pyramid.text = 'Released ' + stages[0].version + ' reasoning ' + index;
       state.framing.situation = 'Background preserved ' + index;
       state.framing.complication = 'Conflict preserved ' + index;
       state.pyramid.boldRanges = [{ start: 0, end: 8 }]; state.pyramidFontSize = 24;
       await setState(handle, state);
       fixtures.push({ owner, note: handle.note, originalHTML: handle.note.getNote(), originalText: state.pyramid.text });
     }
-    const libraryID = fixtures[0].owner.libraryID, original = await snapshots(libraryID);
-    check('released runtime created genuine native JSON attachments', original.containers.length === 1 && original.files.length >= 1);
-    const updated = await install(stages[1]);
+    const libraryID = fixtures[0].owner.libraryID;
+    originalSync = Zotero.Sync.Runner.sync;
+    if (current) {
+      // Zotero 11 rejects older releases. Seed real snapshots via explicit sync
+      // and reload the same build to exercise reading them after activation.
+      check('manual drafts stay local before the first sync', !(await snapshots(libraryID)).files.length);
+      let calls = 0;
+      Zotero.Sync.Runner.sync = async () => { calls++; return true; };
+      await old.api.syncNow();
+      check('fixture sync reached the stubbed transport once', calls === 1);
+    }
+    const original = await snapshots(libraryID);
+    check('runtime created genuine native JSON attachments', original.containers.length === 1 && original.files.length >= 1);
+    const updated = current ? await restart(old) : await install(stages[1]);
     let handle = await open(updated.api, fixtures[0].owner, host);
-    check('upgraded tools default to manual synchronization', updated.api.getSyncMode() === 'manual' && handle.config.syncMode === 'manual' && !handle.config.readOnly && !handle.config.syncConflict);
+    check('tools default to manual synchronization', updated.api.getSyncMode() === 'manual' && handle.config.syncMode === 'manual' && !handle.config.readOnly && !handle.config.syncConflict);
+    if (current) check('re-enabled tools reopen the seeded pyramid', handle.getState().pyramid.text === fixtures[0].originalText);
     check('opening in manual mode does not create or change a data attachment', (await snapshots(libraryID)).files.length === original.files.length && await unchanged(original.files, libraryID));
     const queued = [];
     for (let index = 0; index < 20; index++) {
@@ -119,7 +139,6 @@ async function runSmokeTest() {
     handle = await open(updated.api, fixtures[0].owner, host);
     check('switching between owners preserves drafts without publishing', handle.getState().pyramid.text === fixtures[0].firstText && (await snapshots(libraryID)).files.length === original.files.length);
     let syncCalls = 0, holdNetwork = true;
-    originalSync = Zotero.Sync.Runner.sync;
     Zotero.Sync.Runner.sync = async () => {
       syncCalls++;
       if (holdNetwork) return new Promise(resolve => { releaseNetwork = resolve; });
@@ -137,9 +156,7 @@ async function runSmokeTest() {
     updated.api.setSyncMode('interval');
     check('thirty-minute mode is explicitly selectable and stored', updated.api.getSyncMode() === 'interval' && Zotero.Prefs.get('readingFlow.syncMode') === 'interval');
     updated.api.setSyncMode('manual');
-    await lifecycle(() => updated.addon.disable(), ['onDisabled']);
-    await lifecycle(() => updated.addon.enable(), ['onEnabling']);
-    const active = await waitFor(() => Zotero.ReadingFlow, 're-enabled API');
+    const { api: active } = await restart(updated);
     handle = await open(active, fixtures[0].owner, host);
     check('manual setting and unsynchronized draft survive plugin restart', active.getSyncMode() === 'manual' && handle.getState().pyramid.text === fixtures[0].finalText && (await cache(fixtures[0].owner)).readingFlowSync.pending === true && (await snapshots(libraryID)).files.length === firstPublished.files.length);
     await handle.config.bridge.syncNow(handle.getState());

@@ -170,7 +170,8 @@ def publish(metadata, paths):
             raise ValueError(f"Publish the existing Git tag {tag} before releasing")
         release = gh_api(f"{prefix}/releases", method="POST", payload={
             "tag_name": tag, "name": f"Reading flow {version}",
-            "body": f"Reading flow {version}\n\nInstall the versioned XPI in Zotero 9 or 10. "
+            "body": f"Reading flow {version}\n\nSupports Zotero 9, 10 and 11, including multiple library tabs in Zotero 11. "
+                    "Use Check for Updates in Tools → Plugins or install the versioned XPI. "
                     "This release includes the automatic update feed and SHA-256 checksum.",
             "draft": True, "prerelease": False,
         })

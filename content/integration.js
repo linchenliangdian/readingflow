@@ -1,4 +1,4 @@
-/* Zotero 9 sidebar boundary. The main editor is Zotero's native note-editor. */
+/* Zotero sidebar boundary. The main editor is Zotero's native note-editor. */
 var ReadingFlowIntegration = (function () {
   "use strict";
   const core = ReadingFlowCore;
@@ -43,14 +43,23 @@ var ReadingFlowIntegration = (function () {
     const instance = handle.editor && handle.editor.getCurrentInstance();
     disableUnboundInstance(handle, instance);
   }
+  function librarySelected(tabs) {
+    return !tabs || (tabs.selectedIsLibrary ?? (tabs.selectedType === "library" || tabs.selectedType === "library-unloaded"));
+  }
+  function librarySelection(handle) {
+    // The window's ZoteroPane resolves to the *current* tab, even in a callback
+    // from a background library view. Never fall back to another tab's selection.
+    return handle.libraryView ? handle.libraryView.itemsView?.getSelectedItems() || []
+      : handle.hostWindow.ZoteroPane?.getSelectedItems() || [];
+  }
   function selectedParent(context, window) {
     let items = context && Array.isArray(context.items) ? context.items.filter(Boolean) : [];
-    if (!items.length && window && window.Zotero_Tabs && window.Zotero_Tabs.selectedType !== "library") {
+    if (!items.length && window && !librarySelected(window.Zotero_Tabs)) {
       const host = hosts.get(window), handle = host && host.panels.get("reader");
       const target = handle && panelParent(handle); if (target) return target;
     }
     if (!items.length && window && window.reader) items = [Zotero.Items.get(window.reader.itemID)];
-    if (!items.length && window && window.Zotero_Tabs && window.Zotero_Tabs.selectedType !== "library") {
+    if (!items.length && window && !librarySelected(window.Zotero_Tabs)) {
       const reader = Zotero.Reader.getByTabID(window.Zotero_Tabs.selectedID);
       if (reader) items = [Zotero.Items.get(reader.itemID)];
     }
@@ -93,11 +102,11 @@ var ReadingFlowIntegration = (function () {
     return queueSave(item, () => writeDraft(item, state, localRecords.get(sessionKey(item))?.readingFlowSync));
   }
   function syncMode() { return Zotero.Prefs.get(SYNC_MODE_PREF) === "interval" ? "interval" : "manual"; }
-  function schedulePeriodicSync() {
+  function schedulePeriodicSync(window = Zotero.getMainWindow()) {
     if (periodicSyncTimer !== null) { periodicSyncWindow?.clearTimeout(periodicSyncTimer); periodicSyncTimer = null; }
     periodicSyncWindow = null;
     if (!active || syncMode() !== "interval") return;
-    const window = Zotero.getMainWindow(); if (!window) return;
+    if (!window) return;
     periodicSyncWindow = window;
     periodicSyncTimer = window.setTimeout(() => {
       periodicSyncTimer = null; periodicSyncWindow = null;
@@ -429,8 +438,8 @@ var ReadingFlowIntegration = (function () {
     return { message: "金字塔已插入笔记" };
   }
   function findButton(handle) { return handle.sidenav && Array.from(handle.sidenav.querySelectorAll(".btn[data-pane]")).find(node => node.dataset.pane === registeredPaneID); }
-  function nativeEditor(doc, kind) {
-    const editor = doc.createXULElement("note-editor"); editor.id = "reading-flow-" + kind + "-note-editor"; editor.setAttribute("flex", "1"); editor.setAttribute("notitle", "1"); editor.style.cssText = "min-width:0;min-height:0;flex:1";
+  function nativeEditor(doc, kind, suffix = "") {
+    const editor = doc.createXULElement("note-editor"); editor.id = "reading-flow-" + kind + "-note-editor" + suffix; editor.setAttribute("flex", "1"); editor.setAttribute("notitle", "1"); editor.style.cssText = "min-width:0;min-height:0;flex:1";
     return editor;
   }
   async function rebuildInvalidatedEditor(handle, note, generation) {
@@ -439,7 +448,7 @@ var ReadingFlowIntegration = (function () {
     if (typeof instance.uninit === "function") await instance.uninit();
     if (!active || handle.disposed || generation !== handle.generation || handle.editor !== editor || handle.note !== note) return false;
     if (editor._editorInstance === instance) editor._editorInstance = null;
-    const replacement = nativeEditor(handle.hostWindow.document, handle.kind);
+    const replacement = nativeEditor(handle.hostWindow.document, handle.kind, handle.idSuffix);
     handle.panel.append(replacement); editor.remove(); handle.editor = replacement; handle.invalidatedNativeInstance = null;
     return true;
   }
@@ -476,7 +485,7 @@ var ReadingFlowIntegration = (function () {
     if (!active || handle.disposed || handle.kind !== "library" || handle.refreshingNoteRail || !registeredPaneID) return;
     handle.refreshingNoteRail = true;
     try {
-      const selected = handle.hostWindow.ZoteroPane && handle.hostWindow.ZoteroPane.getSelectedItems();
+      const selected = librarySelection(handle);
       const note = selected && selected.length === 1 && standaloneNote(selected[0]) ? selected[0] : null;
       if (note && !findButton(handle) && handle.pane && handle.pane._itemDetails && typeof handle.pane._itemDetails.renderCustomSections === "function") handle.pane._itemDetails.renderCustomSections();
       const button = findButton(handle); if (!button) return;
@@ -531,7 +540,9 @@ var ReadingFlowIntegration = (function () {
   }
   async function flushExternalNote(handle, note) {
     const library = Zotero.Libraries.get(note.libraryID); if (!library || !library.editable) return;
-    const editor = handle.kind === "library" ? handle.hostWindow.document.getElementById("zotero-note-editor") : originalReaderEditor(handle);
+    const editor = handle.kind === "library" ? (handle.libraryView
+      ? handle.libraryView.getElement("zotero-note-editor")
+      : handle.hostWindow.document.getElementById("zotero-note-editor")) : originalReaderEditor(handle);
     if (!editor || editor.item !== note || !editor.getCurrentInstance || handle.editor === editor) return;
     const instance = editor.getCurrentInstance(); if (!instance) return; await instance._initPromise;
     if (editor.item !== note || !standaloneNote(note) || instance._disableSaving) return;
@@ -566,7 +577,10 @@ var ReadingFlowIntegration = (function () {
   }
   function resizeTools(handle, requestedHeight, options) {
     if (handle.disposed) return handle.allocatedToolsHeight;
-    if (options && typeof options.manual === "boolean") handle.manualToolsHeight = options.manual;
+    if (options && typeof options.manual === "boolean") {
+      handle.manualToolsHeight = options.manual;
+      handle.minimumToolsHeight = Number.isFinite(options.minimum) ? options.minimum : 0;
+    }
     const requested = Number(requestedHeight);
     if (Number.isFinite(requested) && requested > 0) handle.requestedToolsHeight = Math.max(58, Math.ceil(requested));
     let panelRect = handle.panel.getBoundingClientRect();
@@ -588,7 +602,9 @@ var ReadingFlowIntegration = (function () {
       handle.lastPositivePanelHeight = panelHeight;
       // The native toolbar remains visible; our technical metadata footer is hidden.
       const noteReserve = Math.min(160, Math.max(80, Math.round(panelHeight * .3)));
-      const cap = Math.max(58, handle.manualToolsHeight ? Math.floor(panelHeight - noteReserve) : Math.min(Math.floor(panelHeight * .65), Math.floor(panelHeight - noteReserve)));
+      const automatic = Math.max(Math.floor(panelHeight * .65), handle.minimumToolsHeight || 0);
+      const available = Math.floor(panelHeight - noteReserve);
+      const cap = Math.max(58, handle.manualToolsHeight ? available : Math.min(automatic, available));
       allocated = Math.min(handle.requestedToolsHeight, cap);
     }
     else {
@@ -603,35 +619,53 @@ var ReadingFlowIntegration = (function () {
     }
     return allocated;
   }
-  function createHandle(host, kind, deck, sidenav, pane) {
-    if (host.panels.has(kind)) return host.panels.get(kind);
-    const doc = host.window.document, panel = doc.createXULElement("vbox"); panel.id = "reading-flow-" + kind + "-panel"; panel.setAttribute("flex", "1");
+  function createHandle(host, kind, deck, sidenav, pane, libraryView = null) {
+    const key = libraryView || kind;
+    if (host.panels.has(key)) return host.panels.get(key);
+    const idSuffix = libraryView ? "-" + libraryView.tabID : "";
+    const doc = host.window.document, panel = doc.createXULElement("vbox"); panel.id = "reading-flow-" + kind + "-panel" + idSuffix; panel.setAttribute("flex", "1");
     panel.style.cssText = "min-width:0;min-height:0;overflow:hidden;background:var(--material-background,#fff)";
-    const frame = doc.createElementNS(HTML_NS, "iframe"); frame.id = "reading-flow-" + kind + "-tools"; frame.setAttribute("title", "阅读计时与金字塔");
+    const frame = doc.createElementNS(HTML_NS, "iframe"); frame.id = "reading-flow-" + kind + "-tools" + idSuffix; frame.setAttribute("title", "阅读计时与金字塔");
     frame.style.cssText = "border:0;display:block;width:100%;height:88px;min-height:88px;flex:none;background:transparent";
-    const editor = nativeEditor(doc, kind);
+    const editor = nativeEditor(doc, kind, idSuffix);
     panel.append(frame, editor); deck.append(panel);
     hideOwnNoteFooter(editor);
-    const handle = { hostWindow: host.window, kind, panel, deck, sidenav, pane, frame, editor, item: null, parentID: null, note: null, config: null, generation: 0, opening: null, readOnly: false, previousPanel: null, requestedToolsHeight: 88, allocatedToolsHeight: 88, lastPositivePanelHeight: 0, visiblePanelHeight: 0, disposed: false, sizeObserver: null };
+    const handle = { hostWindow: host.window, kind, libraryView, idSuffix, panel, deck, sidenav, pane, frame, editor, item: null, parentID: null, note: null, config: null, generation: 0, opening: null, readOnly: false, previousPanel: null, requestedToolsHeight: 88, allocatedToolsHeight: 88, lastPositivePanelHeight: 0, visiblePanelHeight: 0, disposed: false, sizeObserver: null };
     Object.defineProperty(handle, "toolsWindow", { get: () => toolsWindow(handle) }); Object.defineProperty(handle, "button", { get: () => findButton(handle) || handle.standaloneButton });
     handle.getState = () => { const app = toolsWindow(handle) && toolsWindow(handle).ReadingFlowApp; return app && typeof app.getState === "function" ? app.getState() : handle.config && handle.config.initialState; };
-    handle.hide = () => restorePanel(handle); handle.show = () => selectPanel(handle); enableNativeNoteTarget(handle); host.panels.set(kind, handle); setupLibraryNoteHooks(handle);
+    handle.hide = () => restorePanel(handle); handle.show = () => selectPanel(handle); enableNativeNoteTarget(handle); host.panels.set(key, handle); setupLibraryNoteHooks(handle);
     if (typeof host.window.ResizeObserver === "function") {
       handle.sizeObserver = new host.window.ResizeObserver(() => resizeTools(handle));
       handle.sizeObserver.observe(panel);
     }
     return handle;
   }
+  function ensureLibraryPanel(host, view) {
+    if (view && (!view.loaded || !view.isConnected)) return;
+    const get = id => view ? view.getElement(id) : host.window.document.getElementById(id);
+    const deck = get("zotero-item-pane-content"), nav = get("zotero-view-item-sidenav");
+    if (!deck || !nav) return;
+    const handle = createHandle(host, "library", deck, nav, get("zotero-item-pane"), view);
+    refreshLibraryNoteRail(handle);
+    return handle;
+  }
   function ensureMainPanels(host) {
-    const doc = host.window.document;
-    for (const [kind, deckID, navID, paneID] of [["library", "zotero-item-pane-content", "zotero-view-item-sidenav", "zotero-item-pane"], ["reader", "zotero-context-pane-deck", "zotero-context-pane-sidenav", "zotero-context-pane-inner"]]) {
-      const deck = doc.getElementById(deckID), nav = doc.getElementById(navID); if (deck && nav) createHandle(host, kind, deck, nav, doc.getElementById(paneID));
-    }
-    const library = host.panels.get("library"); if (library) refreshLibraryNoteRail(library);
+    const doc = host.window.document, views = host.window.ZoteroPane?.libraryViews;
+    // Zotero 11 can have zero library tabs, or several. Only 9/10 have
+    // a single permanent library pane addressed by document-wide IDs.
+    if (views) {
+      for (const view of views) if (!host.panels.has(view)) ensureLibraryPanel(host, view);
+    } else ensureLibraryPanel(host, null);
+    const deck = doc.getElementById("zotero-context-pane-deck"), nav = doc.getElementById("zotero-context-pane-sidenav");
+    if (deck && nav) createHandle(host, "reader", deck, nav, doc.getElementById("zotero-context-pane-inner"));
+  }
+  function attachLibraryView(window, libraryView) {
+    const host = attachWindow(window);
+    if (host && !host.panels.has(libraryView)) ensureLibraryPanel(host, libraryView);
   }
   function panelParent(handle) {
     if (handle.kind === "library" && handle.hostWindow.ZoteroPane) {
-      const selected = handle.hostWindow.ZoteroPane.getSelectedItems().filter(Boolean);
+      const selected = librarySelection(handle).filter(Boolean);
       return selected.length === 1 ? parentOf(selected[0]) : null;
     }
     if (handle.kind === "reader") {
@@ -687,32 +721,42 @@ var ReadingFlowIntegration = (function () {
     operation.then(cleanup, cleanup);
     return operation;
   }
+  async function detachLibraryView(window, libraryView) {
+    const host = hosts.get(window), handle = host?.panels.get(libraryView);
+    if (!handle) return;
+    host.panels.delete(libraryView);
+    const operation = disposePanel(handle);
+    pendingDetaches.add(operation);
+    try { await operation; } finally { pendingDetaches.delete(operation); }
+  }
   async function detachWindowNow(window) {
     const host = hosts.get(window); if (!host) return; hosts.delete(window); window.document.removeEventListener("click", host.click, true); window.removeEventListener("unload", host.unload); window.removeEventListener("resize", host.resize);
-    for (const handle of host.panels.values()) {
-      handle.disposed = true;
-      removeLibraryNoteHooks(handle);
-      if (handle.sizeObserver) handle.sizeObserver.disconnect();
-      handle.generation++; let flushed = false;
-      try { await flushHandle(handle); flushed = true; } catch (error) { Zotero.logError(error); }
-      // Native note-editor.destroy() fires uninit without awaiting it. Finish our own
-      // editor's cleanup while SQLite is open, and avoid a second save on DOM removal.
-      const instance = handle.editor.getCurrentInstance();
-      if (instance && typeof instance.uninit === "function") {
-        if (flushed) instance._disableSaving = true;
-        try { await instance.uninit(); }
-        catch (error) { Zotero.logError(error); }
-        if (handle.editor._editorInstance === instance) handle.editor._editorInstance = null;
-      }
-      if (handle.item && activeHandles.get(sessionKey(handle.item)) === handle) activeHandles.delete(sessionKey(handle.item));
-      restorePanel(handle); handle.panel.remove();
-      if (handle.nativeNoteTargetEnabled) {
-        if (handle.originalActiveEditorDescriptor) Object.defineProperty(handle.pane, "activeEditor", handle.originalActiveEditorDescriptor);
-        else delete handle.pane.activeEditor;
-        updateNativeNoteTarget(handle);
-      }
-      if (handle.sideRail) handle.sideRail.remove(); if (handle.splitter) handle.splitter.remove(); if (handle.kind === "standalone") handle.deck.remove();
+    if (periodicSyncWindow === window) schedulePeriodicSync(Array.from(hosts.keys()).find(win => !win.closed) || null);
+    await Promise.all(Array.from(host.panels.values(), disposePanel));
+  }
+  async function disposePanel(handle) {
+    handle.disposed = true;
+    removeLibraryNoteHooks(handle);
+    if (handle.sizeObserver) handle.sizeObserver.disconnect();
+    handle.generation++; let flushed = false;
+    try { await flushHandle(handle); flushed = true; } catch (error) { Zotero.logError(error); }
+    // Native note-editor.destroy() fires uninit without awaiting it. Finish our own
+    // editor's cleanup while SQLite is open, and avoid a second save on DOM removal.
+    const instance = handle.editor.getCurrentInstance();
+    if (instance && typeof instance.uninit === "function") {
+      if (flushed) instance._disableSaving = true;
+      try { await instance.uninit(); }
+      catch (error) { Zotero.logError(error); }
+      if (handle.editor._editorInstance === instance) handle.editor._editorInstance = null;
     }
+    if (handle.item && activeHandles.get(sessionKey(handle.item)) === handle) activeHandles.delete(sessionKey(handle.item));
+    restorePanel(handle); handle.panel.remove();
+    if (handle.nativeNoteTargetEnabled) {
+      if (handle.originalActiveEditorDescriptor) Object.defineProperty(handle.pane, "activeEditor", handle.originalActiveEditorDescriptor);
+      else delete handle.pane.activeEditor;
+      updateNativeNoteTarget(handle);
+    }
+    if (handle.sideRail) handle.sideRail.remove(); if (handle.splitter) handle.splitter.remove(); if (handle.kind === "standalone") handle.deck.remove();
   }
   async function loadTools(handle, config, generation) {
     const tools = toolsWindow(handle), app = tools && tools.ReadingFlowApp;
@@ -751,6 +795,7 @@ var ReadingFlowIntegration = (function () {
     });
   }
   async function openInHandle(handle, parent, options = {}) {
+    if (handle.disposed) return null;
     if (!active) throw new Error("阅读台正在关闭，请重新启用插件后再打开。");
     if (standaloneNote(parent) && (!parent.id || !parent.key)) {
       const preparation = ++handle.generation;
@@ -811,6 +856,12 @@ var ReadingFlowIntegration = (function () {
       stopSavingUnboundNote(handle);
       handle.item = item; handle.parentID = parentID; handle.note = note; handle.readOnly = readOnly; const boundNoteKey = note && note.key;
       if (handle.kind === "reader") handle.readerContext = readerContextToken(handle);
+      // An owner has one writable draft. On Zotero 11 the old tab or window
+      // can remain visible, so never leave a stale but editable copy on screen.
+      if (previousWriter && previousWriter !== handle && activeHandles.get(key) === previousWriter &&
+          !previousWriter.disposed && (previousWriter.libraryView || handle.libraryView || previousWriter.hostWindow !== handle.hostWindow)) {
+        restorePanel(previousWriter);
+      }
       activeHandles.set(key, handle);
       const guardedSave = value => {
         const normalized = snapshot(value, item);
@@ -898,19 +949,30 @@ var ReadingFlowIntegration = (function () {
     window = window || Zotero.getMainWindow(); if (!window) throw new Error("请打开 Zotero 主窗口后再打开阅读台。"); const host = attachWindow(window); if (!host) throw new Error("阅读台正在关闭，请重新启用插件后再打开。");
     if (window.reader && !window.ZoteroPane) { const handle = ensureStandalone(host, window.reader); if (!handle) throw new Error("未能加载 PDF 阅读侧栏。"); handle.deck.hidden = false; handle.splitter.hidden = false; return openInHandle(handle, parent); }
     ensureMainPanels(host); const readerHandle = host.panels.get("reader");
-    if (window.Zotero_Tabs && window.Zotero_Tabs.selectedType !== "library" && readerHandle) {
+    if (!librarySelected(window.Zotero_Tabs) && readerHandle) {
       const current = panelParent(readerHandle), documentParent = readerHandle.sidenav && readerHandle.sidenav.container && parentOf(readerHandle.sidenav.container.item);
       if (current && current.id === parent.id || documentParent && documentParent.id === parent.id) return openInHandle(readerHandle, parent);
     }
-    const handle = host.panels.get("library"); if (!handle) throw new Error("Zotero 条目侧栏尚未就绪，请稍后重试。");
-    if (window.Zotero_Tabs) window.Zotero_Tabs.select("zotero-pane"); if (window.ZoteroPane) await window.ZoteroPane.selectItem(parent.id); return openInHandle(handle, parent);
+    const pane = window.ZoteroPane;
+    let view = pane?.libraryView;
+    if (pane?.libraryViews) {
+      view = view || await pane.openLibraryViewForLibrary(parent.libraryID);
+      if (!view?.loaded || !view.isConnected) throw new Error("请等待文献库标签页加载后再打开阅读台。");
+      await pane.selectItem(parent.id, { libraryView: view });
+    } else {
+      if (window.Zotero_Tabs) window.Zotero_Tabs.select("zotero-pane");
+      if (pane) await pane.selectItem(parent.id);
+    }
+    const handle = host.panels.get(view || "library");
+    if (!handle || handle.disposed) throw new Error("Zotero 条目侧栏尚未就绪，请稍后重试。");
+    return openInHandle(handle, parent);
   }
   function registerMenu(pluginID, target) {
     const registered = Zotero.MenuManager.registerMenu({ menuID: "reading-flow-" + target.replace(/\//g, "-"), pluginID, target, menus: [{ menuType: "menuitem",
       onShowing(event, context) { context.menuElem.label = "阅读台"; context.setEnabled(active && !!selectedParent(context, ownerWindow(event))); },
       onCommand(event, context) { const host = ownerWindow(event), parent = selectedParent(context, host); if (!parent) return showError(new Error("请选中文献条目或独立笔记，或打开文献的 PDF。独立 PDF 需要先建立父条目。"), host); open(parent, host).catch(error => showError(error, host)); }
     }] });
-    if (!registered) throw new Error("无法注册阅读台菜单，请检查 Zotero 版本是否为 9.0.x。"); menuIDs.push(registered);
+    if (!registered) throw new Error("无法注册阅读台菜单，请检查 Zotero 版本。"); menuIDs.push(registered);
   }
   async function refreshSyncedHandles({ preserveEditsSince = null } = {}) {
     for (const handle of Array.from(activeHandles.values())) {
@@ -983,9 +1045,14 @@ var ReadingFlowIntegration = (function () {
     syncRunPromise = null; stagingPromise = null; nativeManualSync = false;
     registeredPaneID = Zotero.ItemPaneManager.registerSection({ paneID: "reading-flow", pluginID: id, header: { l10nID: "sidenav-notes", icon: ICON }, sidenav: { l10nID: "sidenav-notes", icon: ICON, orderable: false },
       onInit({ doc, body }) { attachWindow(doc.defaultView); body.closest("item-pane-custom-section").style.display = "none"; },
-      onItemChange({ doc, item, tabType, setEnabled }) {
+      onItemChange({ doc, body, item, tabType, setEnabled }) {
         const parent = parentOf(item); setEnabled(!!parent); const host = attachWindow(doc.defaultView); if (!host) return;
-        const handle = host.panels.get(tabType === "library" ? "library" : "reader");
+        const view = body?.closest("library-view");
+        const handle = host.panels.get(view || (tabType === "library" ? "library" : "reader"));
+        if (handle?.kind === "reader") {
+          const tabID = body?.closest("item-details")?.tabID;
+          if (tabID && tabID !== host.window.Zotero_Tabs?.selectedID) return;
+        }
         if (handle && handle.deck.selectedPanel === handle.panel) {
           if (parent) openInHandle(handle, parent).catch(error => showError(error, doc.defaultView));
           else {
@@ -1004,7 +1071,7 @@ var ReadingFlowIntegration = (function () {
     for (const window of (Zotero.getMainWindows ? Zotero.getMainWindows() : [Zotero.getMainWindow()])) attachWindow(window);
     readerHandler = ({ reader }) => { if (!active || !reader || !reader._window) return; const host = attachWindow(reader._window); if (host && reader._window.reader && !reader._window.ZoteroPane) ensureStandalone(host, reader); };
     if (Zotero.Reader) { Zotero.Reader.registerEventListener("renderToolbar", readerHandler, id); for (const reader of Zotero.Reader._readers || []) readerHandler({ reader }); }
-    notifierID = Zotero.Notifier.registerObserver({ notify(action, type) {
+    notifierID = Zotero.Notifier.registerObserver({ notify(action, type, ids, extraData) {
       if (type === "sync" && action === "start") {
         if (!syncRunPromise && Zotero.Sync?.Runner?.backgroundSync === false) {
           nativeManualSync = true;
@@ -1023,7 +1090,14 @@ var ReadingFlowIntegration = (function () {
       // rebuild a pyramid while someone is typing in its local draft.
       if (type === "item") return;
       if (type !== "tab" || !["select", "load"].includes(action)) return;
-      for (const host of hosts.values()) { const handle = host.panels.get("reader"); if (!handle || handle.deck.selectedPanel !== handle.panel) continue; const parent = panelParent(handle); if (parent) openInHandle(handle, parent).catch(error => Zotero.logError(error)); }
+      for (const host of hosts.values()) {
+        const tabs = host.window.Zotero_Tabs;
+        if (librarySelected(tabs) || ids?.length && (tabs.selectedID !== ids[0] || tabs.isOwnTabEvent && !tabs.isOwnTabEvent(extraData, ids[0]))) continue;
+        const handle = host.panels.get("reader");
+        if (!handle || handle.deck.selectedPanel !== handle.panel) continue;
+        const parent = panelParent(handle);
+        if (parent) openInHandle(handle, parent).catch(error => Zotero.logError(error));
+      }
     } }, ["tab", "item", "sync"], "reading-flow");
     registerMenu(id, "main/menubar/tools"); registerMenu(id, "main/library/item"); registerMenu(id, "reader/menubar/file");
     publicAPI = {
@@ -1086,5 +1160,5 @@ var ReadingFlowIntegration = (function () {
     if (Zotero.DB && typeof Zotero.DB.waitForTransaction === "function") await Zotero.DB.waitForTransaction();
     pendingOpens.clear(); saveQueues.clear(); noteQueues.clear(); activeHandles.clear(); focusVersions.clear(); detachOperations.clear(); localRecords.clear(); syncStore = null; fileStore = null;
   }
-  return { start, stop, attachWindow, detachWindow };
+  return { start, stop, attachWindow, detachWindow, attachLibraryView, detachLibraryView };
 })();

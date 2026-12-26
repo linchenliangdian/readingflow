@@ -720,6 +720,43 @@ test('returning to A cancels a pending B initialization before it can replace th
   const state = handle.getState(); state.pyramid.text = 'A after cancellation'; await handle.config.bridge.saveState(state); assert.equal(h.durable().pyramid.text, 'A after cancellation');
 });
 
+test('Zotero 11 targets the current library view, including after the first tab is gone', async t => {
+  const h = harness(), win = h.host, pane = win.ZoteroPane;
+  const view = { tabID: 'tab-second', loaded: true, isConnected: true,
+    getElement: id => win.document.getElementById(id),
+    itemsView: { getSelectedItems: () => [h.other] } };
+  pane.libraryViews = [view]; pane.libraryView = view;
+  win.Zotero_Tabs.selectedIsLibrary = true; win.Zotero_Tabs.selectedID = view.tabID;
+  win.Zotero_Tabs.select = () => assert.fail('must not select a hard-coded tab');
+  pane.selectItem = async (id, options) => {
+    assert.equal(id, h.other.id);
+    assert.equal(options.libraryView, view);
+  };
+  await h.start(); t.after(() => h.stop());
+  const handle = await h.clickRail();
+  assert.equal(handle.libraryView, view);
+  assert.equal(handle.item.key, h.other.key);
+  assert.equal(await h.Zotero.ReadingFlow.openItem(h.other.id, win), handle);
+  assert.equal(h.proseNotes().length, 1);
+  assert.equal(h.proseNotes()[0].parentID, h.other.id);
+});
+
+test('a Zotero 11 reader-only window does not mount a phantom library or react to other windows', async t => {
+  const h = harness(), win = h.host;
+  win.ZoteroPane.libraryViews = []; win.ZoteroPane.libraryView = null;
+  await h.start(); t.after(() => h.stop());
+  h.activateReader();
+  const handle = await h.Zotero.ReadingFlow.openItem(h.parent.id, win);
+  assert.equal(handle.kind, 'reader');
+  assert.equal(h.Zotero.ReadingFlow.inspect(win).length, 1);
+  win.Zotero_Tabs.isOwnTabEvent = () => false;
+  win.Zotero_Tabs.selectedID = 'foreign';
+  handle.sidenav.container.item = h.other;
+  await h.Zotero.Notifier.trigger('select', 'tab', ['foreign'], { foreign: { windowID: 'other' } });
+  assert.equal(handle.opening, null);
+  assert.equal(handle.item.key, h.parent.key);
+});
+
 test('library and PDF panes share the newest tools state and ignore hidden stale-frame writes', async t => {
   const h = harness(); await h.start(); t.after(() => h.stop()); const library = await h.Zotero.ReadingFlow.openItem(10), staleBridge = library.config.bridge;
   const first = library.getState(); first.pyramid.text = 'Library first'; await staleBridge.saveState(first);
@@ -847,6 +884,18 @@ test('keeps intrinsic tool height through caps and hidden panels, recalculates o
   handle.panel.layoutHeight = 420; h.resizeWindow(); assert.equal(handle.allocatedToolsHeight, 273); assert.equal(handle.requestedToolsHeight, 580);
   assert.equal(bridge.resizeTools(54), 58); assert.equal(handle.allocatedToolsHeight, 58);
   await h.stop(); assert.ok(h.resizeObservers.every(observer => observer.disconnected));
+});
+
+test('wrapped toolbars keep the pyramid visible in short Zotero 11 panels without hiding the note', async t => {
+  const h = harness(); await h.start(); t.after(() => h.stop());
+  const handle = await h.Zotero.ReadingFlow.openItem(10), bridge = handle.config.bridge;
+  h.resizePanel(handle, 484);
+  assert.equal(bridge.resizeTools(500, { manual: false, minimum: 338 }), 338);
+  h.resizePanel(handle, 420);
+  assert.equal(handle.allocatedToolsHeight, 294);
+  h.resizePanel(handle, 484);
+  assert.equal(handle.allocatedToolsHeight, 338);
+  assert.equal(bridge.resizeTools(500, { manual: false, minimum: 200 }), 314);
 });
 
 test('reader tools cap follows the visible window when a XUL panel retains a taller old height, then expands again', async () => {

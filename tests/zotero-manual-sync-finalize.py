@@ -45,12 +45,16 @@ def verify(name):
     db.close()
     prefs = (folder / 'profile/prefs.js').read_text(encoding='utf-8')
     assert 'user_pref("extensions.zotero.readingFlow.syncMode", "manual");' in prefs
-    package = ROOT / 'output/reading-flow-2.2.5.xpi'
+    version = '2.2.5'
+    if result['scenario'] == 'manual-sync-current':
+        version = json.loads((ROOT / 'manifest.json').read_text(encoding='utf-8'))['version']
+    package = ROOT / f'output/reading-flow-{version}.xpi'
     assert package.read_bytes() == (folder / 'profile/extensions/reading-flow@local.xpi').read_bytes()
     with ZipFile(package) as archive:
         for filename in archive.namelist():
             assert archive.read(filename) == (ROOT / filename).read_bytes(), filename
-    report = {'nativeChecks': len(result['checks']), 'postExitChecks': 5,
+    report = {'zotero': result.get('zoteroVersion'), 'plugin': version,
+              'nativeChecks': len(result['checks']), 'postExitChecks': 5,
               'transport': result['transport'], 'sha256': hashlib.sha256(package.read_bytes()).hexdigest()}
     (folder / 'post-exit-verification.json').write_text(json.dumps(report, indent=2), encoding='utf-8')
     print(json.dumps(report, indent=2))
